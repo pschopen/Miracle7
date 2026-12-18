@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Circular delay line with integer and band limited fractional reads.
 #pragma once
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <vector>
@@ -103,10 +104,24 @@ struct Allpass
     DelayLine d;
     int len = 1;
     float g = 0.5f;
+    // > 0: a new len is reached by a crossfade of the two reads over this many samples (no jump, no pitch glide);
+    // 0: at once
+    int fadeLen = 0;
     void prepare(int maxLen) { d.prepare(maxLen); }
     inline float process(float x) noexcept
     {
-        const float v = d.read(len - 1);
+        if (len != cur && fade >= 1.0f)
+        {
+            if (fadeLen > 0) { from = cur; fade = 0.0f; }
+            cur = len;
+        }
+        float v = d.read(cur - 1);
+        if (fade < 1.0f)
+        {
+            const float u = d.read(from - 1);
+            v = u + fade * (v - u);
+            fade = std::min(1.0f, fade + 1.0f / float(fadeLen));
+        }
         const float w = x + g * v;
         d.push(w);
         return v - g * w;
@@ -119,7 +134,12 @@ struct Allpass
         d.push(w);
         return v - g * w;
     }
-    void reset() { d.reset(); }
+    void reset() { d.reset(); snap(); }
+    void snap() { cur = len; fade = 1.0f; } // take len at once (nothing playing)
+
+private:
+    int cur = 1, from = 1; // current read length, the one faded out
+    float fade = 1.0f;     // crossfade position (1 = done)
 };
 
 // small fast random generator (xorshift)

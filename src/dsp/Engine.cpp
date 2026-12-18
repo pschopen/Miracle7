@@ -138,6 +138,7 @@ void Engine::prepare(double sampleRate, int maxBlockSize)
     }
     for (auto* b : { &bufEL, &bufER, &bufLL, &bufLR, &bufIL, &bufIR }) b->assign((size_t) maxBlock, 0.0f);
     curFocus = -100;
+    gainCoef = float(1.0 - std::exp(-1.0 / (0.01 * sr)));
     setParams(par);
     reset();
 }
@@ -152,6 +153,9 @@ void Engine::reset()
     for (auto& b : vlfShelf) b.reset();
     for (auto& e : echo) e.reset();
     for (auto& c : echoAp) for (auto& a : c) a.reset();
+    earlyGainNow = earlyGain;
+    lateGainNow = lateGain;
+    running = false;
 }
 
 // share of the late energy that is there with the build up, relative to an instant start (dB, <= 0): the
@@ -183,9 +187,11 @@ void Engine::setParams(const Params& p)
     }
     const Tuning& tu = Tuning::global();
     const int c = p.character == Character::Fluid ? 1 : 0;
+    const double lateLowDb = tu.lowDb[c] - std::clamp(tu.lowPerDoubling[c] * std::log2(std::clamp(double(p.decay), 0.05, 60.0) / tu.lowRefS),
+                                                      -tu.lowMaxDb, tu.lowMaxDb);
     for (int k = 0; k < 2; ++k)
     {
-        designColour(lateCut[k], p.lateCut, tu.cutR1[c], tu.cutQ1[c], tu.cutR2[c], tu.cutQ2[c], tu.tiltDb[c], tu.lowDb[c], 100.0, tu.airDb[c], sr);
+        designColour(lateCut[k], p.lateCut, tu.cutR1[c], tu.cutQ1[c], tu.cutR2[c], tu.cutQ2[c], tu.tiltDb[c], lateLowDb, 100.0, tu.airDb[c], sr);
         designColour(earlyCol[k], p.earlyCut, tu.eCutR1[c], tu.eCutQ1[c], tu.eCutR2[c], tu.eCutQ2[c], tu.eTiltDb[c], tu.eLowDb[c], 300.0, 0.0, sr, tu.ePeakDb[c]);
     }
     for (auto& b : dcBlock) b.highpass1(12.0, sr);
@@ -210,10 +216,12 @@ void Engine::setParams(const Params& p)
         lateGain = float(dbToLin(p.lateDb + tu.lateDb[c] + windowDb + dampDb + makeupDb));
     }
     echoGain = p.echoDb > -60 ? float(dbToLin(p.echoDb)) : 0.0f;
+    if (!running) { earlyGainNow = earlyGain; lateGainNow = lateGain; }
 }
 
 void Engine::process(const float* inL, const float* inR, float* outL, float* outR, int n, int parts) noexcept
 {
+    running = true;
     int done = 0;
     while (done < n)
     {
@@ -254,8 +262,9 @@ void Engine::process(const float* inL, const float* inR, float* outL, float* out
             late.process(bufIL.data(), bufIR.data(), bufLL.data(), bufLR.data(), m);
             for (int i = 0; i < m; ++i)
             {
-                bufLL[(size_t) i] = lateGain * outBal[0] * vlfShelf[0].process(lateCut[0].process(dcBlock[0].process(bufLL[(size_t) i])));
-                bufLR[(size_t) i] = lateGain * outBal[1] * vlfShelf[1].process(lateCut[1].process(dcBlock[1].process(bufLR[(size_t) i])));
+                lateGainNow += gainCoef * (lateGain - lateGainNow);
+                bufLL[(size_t) i] = lateGainNow * outBal[0] * vlfShelf[0].process(lateCut[0].process(dcBlock[0].process(bufLL[(size_t) i])));
+                bufLR[(size_t) i] = lateGainNow * outBal[1] * vlfShelf[1].process(lateCut[1].process(dcBlock[1].process(bufLR[(size_t) i])));
             }
         }
         else
@@ -266,8 +275,9 @@ void Engine::process(const float* inL, const float* inR, float* outL, float* out
             std::fill(bufEL.begin(), bufEL.begin() + m, 0.0f), std::fill(bufER.begin(), bufER.begin() + m, 0.0f);
         for (int i = 0; i < m; ++i)
         {
-            outL[done + i] = earlyGain * earlyCol[0].process(bufEL[(size_t) i]) + bufLL[(size_t) i];
-            outR[done + i] = earlyGain * earlyCol[1].process(bufER[(size_t) i]) + bufLR[(size_t) i];
+            earlyGainNow += gainCoef * (earlyGain - earlyGainNow);
+            outL[done + i] = earlyGainNow * earlyCol[0].process(bufEL[(size_t) i]) + bufLL[(size_t) i];
+            outR[done + i] = earlyGainNow * earlyCol[1].process(bufER[(size_t) i]) + bufLR[(size_t) i];
         }
         done += m;
     }

@@ -49,7 +49,7 @@ void EarlyField::prepare(double sampleRate, int maxBlock)
     sr = sampleRate;
     blockMax = std::max(16, maxBlock);
     histLen = int(0.8 * sr) + 8;
-    for (auto& h : hist) h.assign((size_t) (histLen + blockMax), 0.0f);
+    for (auto& h : hist) h.assign((size_t) (2 * histLen + blockMax), 0.0f);
     for (auto& b : pathBuf) b.assign((size_t) blockMax, 0.0f);
     for (int c = 0; c < 2; ++c)
     {
@@ -67,6 +67,7 @@ void EarlyField::reset()
     for (int c = 0; c < 2; ++c)
     {
         std::fill(hist[c].begin(), hist[c].end(), 0.0f);
+        histOff = 0;
         for (auto& a : fill[c]) a.reset();
         cut[c].reset();
         baseHp[c].reset();
@@ -278,12 +279,17 @@ void EarlyField::processBlock(const float* inL, const float* inR, float* outL, f
         }
     // the reflections: a sparse FIR per path, taps outside, samples inside (contiguous, vectorisable)
     const float* xin[2] = { inL, inR };
-    for (int c = 0; c < 2; ++c) std::copy(xin[c], xin[c] + n, hist[c].begin() + histLen);
+    if (histOff + (size_t) histLen + (size_t) n > hist[0].size())
+    {
+        for (auto& hb : hist) std::memmove(hb.data(), hb.data() + histOff, sizeof(float) * (size_t) histLen);
+        histOff = 0;
+    }
+    for (int c = 0; c < 2; ++c) std::copy(xin[c], xin[c] + n, hist[c].begin() + (long) (histOff + (size_t) histLen));
     for (int p = 0; p < 4; ++p)
     {
         float* out = pathBuf[p].data();
         std::fill(out, out + n, 0.0f);
-        const float* h = hist[p / 2].data() + histLen;
+        const float* h = hist[p / 2].data() + histOff + histLen;
         const int* del = tapDelay[p].data();
         const float* g = tapEff[p].data();
         const size_t nt = tapDelay[p].size();
@@ -294,7 +300,7 @@ void EarlyField::processBlock(const float* inL, const float* inR, float* outL, f
             for (int i = 0; i < n; ++i) out[i] += gj * src[i];
         }
     }
-    for (int c = 0; c < 2; ++c) std::memmove(hist[c].data(), hist[c].data() + n, sizeof(float) * (size_t) histLen);
+    histOff += (size_t) n;
 
     for (int i = 0; i < n; ++i)
     {

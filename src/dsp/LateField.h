@@ -58,7 +58,8 @@ public:
 
     void prepare(double sampleRate, int maxBlock);
     void reset();
-    // Applies a new design. Light changes (decay, gains) are glitch free; line lengths glide.
+    // Applies a new design while playing: new line, all pass and loop lengths are reached by short crossfades of
+    // the old and new read (no pitch glide), moved injection taps fade out and in, gains ramp.
     void setDesign(const LateDesign& d);
     // in: dry stereo; out: late field written (not added)
     void process(const float* inL, const float* inR, float* outL, float* outR, int n) noexcept;
@@ -80,13 +81,30 @@ private:
         DelayLine delay;
         Allpass ap;
         BiquadChain<GraphicEq::kBands> loss;
-        float len = 1000, lenTarget = 1000;   // samples
+        float lenTarget = 1000;               // samples (the design)
+        float len = 1000, lenFrom = 1000;     // read length now, the one being faded out
+        float fade = 1;                       // crossfade position (1 = done)
         float modPhase = 0, modInc = 0;
         float rndA = 0, rndB = 0, rndPos = 0, rndInc = 0;
         Rng rng{1};
     };
     std::array<Line, N> lines;
-    float lenGlide = 0.999f;
+    // the loss filters of all lines side by side (band major, line minor): one band of all 16 lines is computed
+    // together (vectorised); coefficients are copied from Line::loss after each design
+    struct LossBank
+    {
+        alignas(16) double b0[GraphicEq::kBands][N], b1[GraphicEq::kBands][N], b2[GraphicEq::kBands][N];
+        alignas(16) double a1[GraphicEq::kBands][N], a2[GraphicEq::kBands][N];
+        alignas(16) double z1[GraphicEq::kBands][N], z2[GraphicEq::kBands][N];
+        int used = 0;
+    } bank;
+    float fadeInc = 0.001f;          // 1 / crossfade length (samples)
+    // while a control moves, line and loop lengths and the injection tap times stay (the loss and the tap gains
+    // follow at once); the new lengths and times come once the design has rested for restLen samples
+    bool held = false, applyingHeld = false;
+    bool running = false;            // audio has passed since prepare / reset (else new designs apply at once)
+    double heldLineMs = 0, heldOutLoopMs = 0, heldBloomLengthMs = 0;
+    int restSamples = 0, restLen = 7200;
 
     DelayLine pre[2];
     std::array<Allpass, 6> diff[2];
@@ -94,6 +112,7 @@ private:
     std::vector<float> histFull[2], histLp[2];
     std::vector<float> injBuf;       // (kMaxSets + 1) x N x maxBlock: static part, then one per tap set
     int histLen = 0;
+    size_t histOff = 0;          // start of the current window (the buffer slides, compacted when full)
     float lpState[2] = { 0, 0 }, lpCoef = 0;
 
     struct Tap
@@ -106,6 +125,7 @@ private:
         float dark = 0;       // share of the low passed input
     };
     std::vector<Tap> taps[2];
+    std::vector<Tap> fading[2];     // taps of an earlier design that are fading out
 
     // rotating set weights (orthonormal rotation in kMaxSets dimensions)
     std::array<float, kMaxSets> setW{1, 0, 0, 0};
@@ -116,6 +136,7 @@ private:
     std::array<float, N> outWL{}, outWR{};
     DelayLine outLoop[2];
     float outLoopLen[2] = { 0, 0 }, outLoopG = 0, outLoopFbF = 0, outNorm = 1;
+    float outLoopCur[2] = { 0, 0 }, outLoopFrom[2] = { 0, 0 }, outLoopFade[2] = { 1, 1 };
 
     float xc = 0.7071f, xs = 0.7071f; // group coupling rotation
     std::vector<float> scratchL, scratchR;

@@ -65,11 +65,17 @@ void LateField::prepare(double sampleRate, int maxBlockSize)
         outLoop[c].prepare(int(0.08 * sr));
         for (auto& a : diff[c]) a.prepare(int(0.03 * sr));
         histLen = int(0.8 * sr) + 8;
-        histFull[c].assign((size_t) (histLen + maxBlock), 0.0f);
-        histLp[c].assign((size_t) (histLen + maxBlock), 0.0f);
+        fading[c].reserve(4 * (size_t) kTapsPerChannel * kMaxSets);
+        histFull[c].assign((size_t) (2 * histLen + maxBlock), 0.0f);
+        histLp[c].assign((size_t) (2 * histLen + maxBlock), 0.0f);
     }
-    lenGlide = float(std::exp(-1.0 / (0.08 * sr)));
+    // length changes: 20 ms crossfades, shorter than the 30 ms between parameter updates
+    fadeInc = float(1.0 / (0.02 * sr));
+    for (auto& l : lines) l.ap.fadeLen = int(0.02 * sr);
+    for (auto& d : diff) for (auto& a : d) a.fadeLen = int(0.02 * sr);
     injBuf.assign((size_t) ((kMaxSets + 1) * N * maxBlock), 0.0f);
+    restLen = int(0.15 * sr);
+    if (held) { des.lineMs = heldLineMs; des.outLoopMs = heldOutLoopMs; des.bloomLengthMs = heldBloomLengthMs; held = false; }
     designed = false;
     setDesign(des);
     reset();
@@ -77,27 +83,64 @@ void LateField::prepare(double sampleRate, int maxBlockSize)
 
 void LateField::reset()
 {
+    running = false;
+    if (held)
+    {
+        LateDesign d = des;
+        d.lineMs = heldLineMs;
+        d.outLoopMs = heldOutLoopMs;
+        d.bloomLengthMs = heldBloomLengthMs;
+        held = false;
+        setDesign(d);
+    }
     for (auto& l : lines)
     {
         l.delay.reset();
         l.ap.reset();
         l.loss.reset();
-        l.len = l.lenTarget;
+        l.len = l.lenFrom = l.lenTarget;
+        l.fade = 1;
     }
+    std::memset(bank.z1, 0, sizeof(bank.z1));
+    std::memset(bank.z2, 0, sizeof(bank.z2));
     for (int c = 0; c < 2; ++c)
     {
         pre[c].reset();
         outLoop[c].reset();
+        outLoopCur[c] = outLoopFrom[c] = outLoopLen[c];
+        outLoopFade[c] = 1;
+        fading[c].clear();
         std::fill(histFull[c].begin(), histFull[c].end(), 0.0f);
         std::fill(histLp[c].begin(), histLp[c].end(), 0.0f);
+        histOff = 0;
         lpState[c] = 0;
         for (auto& a : diff[c]) a.reset();
         for (auto& t : taps[c]) t.gain = t.target;
     }
 }
 
-void LateField::setDesign(const LateDesign& d)
+void LateField::setDesign(const LateDesign& dIn)
 {
+    LateDesign d = dIn;
+    if (designed && !applyingHeld && running)
+    {
+        if (d.lineMs != des.lineMs || d.outLoopMs != des.outLoopMs || d.bloomLengthMs != des.bloomLengthMs)
+        {
+            held = true;
+            heldLineMs = d.lineMs;
+            heldOutLoopMs = d.outLoopMs;
+            heldBloomLengthMs = d.bloomLengthMs;
+            restSamples = 0;
+            d.lineMs = des.lineMs;
+            d.outLoopMs = des.outLoopMs;
+            d.bloomLengthMs = des.bloomLengthMs;
+        }
+        else
+            held = false;
+    }
+    else if (!running)
+        held = false;
+    const bool instant = !designed || !running; // nothing playing: no fades
     const bool linesChanged = !designed || d.lineMs != des.lineMs || d.lineSpread != des.lineSpread
                               || d.allpassRatio != des.allpassRatio || d.seed != des.seed;
     des = d;
@@ -147,7 +190,10 @@ void LateField::setDesign(const LateDesign& d)
     {
         const double ms[2] = { des.outLoopMs, des.outLoopMs + des.outLoopSkewMs };
         for (int c = 0; c < 2; ++c)
+        {
             outLoopLen[c] = float(std::clamp(ms[c] * sr / 1000.0, 4.0, double(outLoop[c].capacity() - 8)));
+            if (instant) { outLoopCur[c] = outLoopFrom[c] = outLoopLen[c]; outLoopFade[c] = 1; }
+        }
         // the loop takes the energy the lines lose per pass: the difference input - output of the loss filter has
         // the amplitude 1 - g, the lost energy sqrt(1 - g^2) (scaled by their ratio at mid frequencies, mean line).
         // The loop itself decays like the reverb (gain per pass for its own length) times outLoopFb, so it never
@@ -165,6 +211,13 @@ void LateField::setDesign(const LateDesign& d)
         const double c = double(outLoopFbF);
         const double extra = double(outLoopG) * double(outLoopG) * (1.0 - g) * (1.0 - g) / (1.0 - c * c);
         outNorm = float(1.0 / std::sqrt(1.0 + extra));
+    }
+    if (instant)
+    {
+        for (auto& l : lines) l.ap.snap();
+        for (auto& d : diff) for (auto& ap : d) ap.snap();
+        fading[0].clear();
+        fading[1].clear();
     }
     designed = true;
 }
@@ -185,7 +238,7 @@ void LateField::designLines()
         l.ap.len = std::min(apl, l.ap.d.capacity());
         l.rng = Rng(des.seed * 7919u + unsigned(k) * 104729u + 1u);
         l.modPhase = float(2 * kPi * l.rng.uni());
-        if (!designed) l.len = l.lenTarget;
+        if (!designed || !running) { l.len = l.lenFrom = l.lenTarget; l.fade = 1; }
     }
 }
 
@@ -220,6 +273,13 @@ void LateField::designLoss()
             geq.apply(gains, l.loss);
         }
     }
+    bank.used = lines[0].loss.used;
+    for (int k = 0; k < N; ++k)
+        for (int b = 0; b < bank.used; ++b)
+        {
+            const Biquad& q = lines[(size_t) k].loss.s[(size_t) b];
+            bank.b0[b][k] = q.b0; bank.b1[b][k] = q.b1; bank.b2[b][k] = q.b2; bank.a1[b][k] = q.a1; bank.a2[b][k] = q.a2;
+        }
 }
 
 double LateField::realisedDecay(double f) const
@@ -303,10 +363,29 @@ void LateField::designTaps()
                 taps[c].push_back(tap);
             }
         }
-        // keep the current gain of taps that stay in place (smooth updates)
-        if (old.size() == taps[c].size())
+        // smooth updates: taps that stay in place keep their current gain, new ones fade in from 0, the ones that
+        // moved or went away fade out (at the first design all start at their gain)
+        if (designed && running)
+        {
+            std::vector<bool> kept(old.size(), false);
+            for (auto& t : taps[c])
+            {
+                t.gain = 0.0f;
+                for (size_t i = 0; i < old.size(); ++i)
+                    if (!kept[i] && old[i].delay == t.delay && old[i].line == t.line && old[i].partner == t.partner
+                        && old[i].set == t.set && old[i].pSign == t.pSign)
+                    {
+                        t.gain = old[i].gain; kept[i] = true;
+                        break;
+                    }
+            }
             for (size_t i = 0; i < old.size(); ++i)
-                if (old[i].delay == taps[c][i].delay && old[i].line == taps[c][i].line) taps[c][i].gain = old[i].gain;
+                if (!kept[i] && old[i].gain != 0.0f && fading[c].size() < 4 * (size_t) kTapsPerChannel * kMaxSets)
+                {
+                    fading[c].push_back(old[i]);
+                    fading[c].back().target = 0.0f;
+                }
+        }
     }
     if (sets == 1) setW = { 1, 0, 0, 0 };
 }
@@ -324,19 +403,42 @@ void LateField::process(const float* inL, const float* inR, float* outL, float* 
 
 void LateField::processBlock(const float* inL, const float* inR, float* outL, float* outR, int n) noexcept
 {
+    if (held && (restSamples += n) >= restLen)
+    {
+        // the control rests: the lengths follow (one crossfade)
+        LateDesign d = des;
+        d.lineMs = heldLineMs;
+        d.outLoopMs = heldOutLoopMs;
+        d.bloomLengthMs = heldBloomLengthMs;
+        held = false;
+        applyingHeld = true;
+        setDesign(d);
+        applyingHeld = false;
+    }
+    running = true;
     const int sets = std::clamp(des.tapSets, 1, kMaxSets);
     const int preD = std::clamp(int(des.predelayMs * sr / 1000.0), 0, pre[0].capacity());
     const float depth = float(des.modDepthMs * sr / 1000.0);
     const float rnd = float(std::clamp(des.modRandom, 0.0, 1.0));
-    for (int c = 0; c < 2; ++c)
-        for (auto& t : taps[c]) t.gain += 0.25f * (t.target - t.gain);
+    // tap gains move towards their targets with a 10 ms time constant, ramped sample by sample
+    const float alpha = float(1.0 - std::exp(-double(n) / (0.01 * sr)));
 
+    // the histories slide through their buffers; only when the end is reached the last histLen samples move to the front
+    if (histOff + (size_t) histLen + (size_t) n > histFull[0].size())
+    {
+        for (int c = 0; c < 2; ++c)
+        {
+            std::memmove(histFull[c].data(), histFull[c].data() + histOff, sizeof(float) * (size_t) histLen);
+            std::memmove(histLp[c].data(), histLp[c].data() + histOff, sizeof(float) * (size_t) histLen);
+        }
+        histOff = 0;
+    }
     // input stage: pre-delay, diffusion, low passed copy (into the histories)
     const float* xin[2] = { inL, inR };
     for (int c = 0; c < 2; ++c)
     {
-        float* hf = histFull[c].data() + histLen;
-        float* hl = histLp[c].data() + histLen;
+        float* hf = histFull[c].data() + histOff + histLen;
+        float* hl = histLp[c].data() + histOff + histLen;
         for (int i = 0; i < n; ++i)
         {
             pre[c].push(xin[c][i]);
@@ -352,29 +454,31 @@ void LateField::processBlock(const float* inL, const float* inR, float* outL, fl
     std::fill(injBuf.begin(), injBuf.begin() + (long) ((size_t) (sets + 1) * N * stride), 0.0f);
     for (int c = 0; c < 2; ++c)
     {
-        const float* hf = histFull[c].data() + histLen;
-        const float* hl = histLp[c].data() + histLen;
-        for (const auto& t : taps[c])
-        {
+        const float* hf = histFull[c].data() + histOff + histLen;
+        const float* hl = histLp[c].data() + histOff + histLen;
+        auto inject = [&](Tap& t) {
             const float* sf = hf - t.delay;
             const float* sl = hl - t.delay;
-            const float gf = t.gain * (1.0f - t.dark), gl = t.gain * t.dark;
             float* d1 = injBuf.data() + ((size_t) (t.set + 1) * N + (size_t) t.line) * stride;
             float* d2 = injBuf.data() + ((size_t) (t.set + 1) * N + (size_t) t.partner) * stride;
-            const float ps = t.pSign;
+            const float ps = t.pSign, dk = t.dark;
+            const float g0 = t.gain, g1 = t.gain + alpha * (t.target - t.gain), dg = (g1 - g0) / float(n);
             for (int i = 0; i < n; ++i)
             {
-                const float v = gf * sf[i] + gl * sl[i];
+                const float v = (g0 + dg * float(i)) * (sf[i] + dk * (sl[i] - sf[i]));
                 d1[i] += v;
                 d2[i] += ps * v;
             }
-        }
+            t.gain = g1;
+        };
+        for (auto& t : taps[c]) inject(t);
+        for (auto& t : fading[c]) inject(t);
+        // faded out: gone (swap with the last, no reallocation)
+        for (size_t i = 0; i < fading[c].size();)
+            if (std::abs(fading[c][i].gain) < 1e-5f) { fading[c][i] = fading[c].back(); fading[c].pop_back(); }
+            else ++i;
     }
-    for (int c = 0; c < 2; ++c)
-    {
-        std::memmove(histFull[c].data(), histFull[c].data() + n, sizeof(float) * (size_t) histLen);
-        std::memmove(histLp[c].data(), histLp[c].data() + n, sizeof(float) * (size_t) histLen);
-    }
+    histOff += (size_t) n;
 
     float y[N], inj[N];
     for (int i = 0; i < n; ++i)
@@ -404,10 +508,11 @@ void LateField::processBlock(const float* inL, const float* inR, float* outL, fl
         }
         // loop
         float oL = 0, oR = 0, lostL = 0, lostR = 0, fL = 0, fR = 0;
+        alignas(16) float vin[N], kept[N];
         for (int k = 0; k < N; ++k)
         {
             auto& l = lines[(size_t) k];
-            l.len = l.lenTarget + lenGlide * (l.len - l.lenTarget);
+            if (l.len != l.lenTarget && l.fade >= 1.0f) { l.lenFrom = l.len; l.len = l.lenTarget; l.fade = 0.0f; }
             float m = 0;
             if (depth > 0)
             {
@@ -417,25 +522,61 @@ void LateField::processBlock(const float* inL, const float* inR, float* outL, fl
                 if (l.rndPos >= 1.0f) { l.rndPos -= 1.0f; l.rndA = l.rndB; l.rndB = l.rng.bi(); }
                 const float sm = l.rndPos * l.rndPos * (3 - 2 * l.rndPos);
                 const float r = l.rndA + (l.rndB - l.rndA) * sm;
-                m = depth * ((1 - rnd) * std::sin(l.modPhase) + rnd * r);
+                m = rnd >= 1.0f ? depth * r : depth * ((1 - rnd) * std::sin(l.modPhase) + rnd * r);
             }
             float v = l.delay.readSinc(std::max(4.0f, l.len - 1.0f + m));
-            v = l.ap.process(v);
-            const float kept = l.loss.process(v);
+            if (l.fade < 1.0f)
+            {
+                // a new length: crossfade from the old read (the loss filter already has the new design)
+                const float u = l.delay.readSinc(std::max(4.0f, l.lenFrom - 1.0f + m));
+                v = u + l.fade * (v - u);
+                l.fade = std::min(1.0f, l.fade + fadeInc);
+            }
+            vin[k] = l.ap.process(v);
+            kept[k] = vin[k];
+        }
+        // loss filters, one band of all lines at a time (each stage rounds to float like Biquad::process)
+        for (int b = 0; b < bank.used; ++b)
+            for (int k = 0; k < N; ++k)
+            {
+                const double x = kept[k];
+                const double yb = bank.b0[b][k] * x + bank.z1[b][k];
+                bank.z1[b][k] = bank.b1[b][k] * x - bank.a1[b][k] * yb + bank.z2[b][k];
+                bank.z2[b][k] = bank.b2[b][k] * x - bank.a2[b][k] * yb;
+                kept[k] = float(yb);
+            }
+        for (int k = 0; k < N; ++k)
+        {
+            const float v0 = vin[k];
             // each output's loop gathers the loss of its own line group (even = left, odd = right)
-            if ((k & 1) == 0) lostL += outWL[(size_t) k] * (v - kept);
-            else lostR += outWR[(size_t) k] * (v - kept);
-            v = kept + inj[k]; // fresh energy enters at the line output: it is heard at its tap time
+            if ((k & 1) == 0) lostL += outWL[(size_t) k] * (v0 - kept[k]);
+            else lostR += outWR[(size_t) k] * (v0 - kept[k]);
+            const float v = kept[k] + inj[k]; // fresh energy enters at the line output: it is heard at its tap time
             y[k] = v;
-            oL += outWL[(size_t) k] * kept;
-            oR += outWR[(size_t) k] * kept;
+            oL += outWL[(size_t) k] * kept[k];
+            oR += outWR[(size_t) k] * kept[k];
             fL += outWL[(size_t) k] * inj[k];
             fR += outWR[(size_t) k] * inj[k];
         }
         if (outLoopG != 0.0f)
         {
-            const float a = lostL + outLoopFbF * outLoop[0].readLinear(outLoopLen[0] - 1.0f);
-            const float b = lostR + outLoopFbF * outLoop[1].readLinear(outLoopLen[1] - 1.0f);
+            float r[2];
+            for (int c = 0; c < 2; ++c)
+            {
+                if (outLoopCur[c] != outLoopLen[c] && outLoopFade[c] >= 1.0f)
+                {
+                    outLoopFrom[c] = outLoopCur[c]; outLoopCur[c] = outLoopLen[c]; outLoopFade[c] = 0.0f;
+                }
+                r[c] = outLoop[c].readLinear(outLoopCur[c] - 1.0f);
+                if (outLoopFade[c] < 1.0f)
+                {
+                    const float u = outLoop[c].readLinear(outLoopFrom[c] - 1.0f);
+                    r[c] = u + outLoopFade[c] * (r[c] - u);
+                    outLoopFade[c] = std::min(1.0f, outLoopFade[c] + fadeInc);
+                }
+            }
+            const float a = lostL + outLoopFbF * r[0];
+            const float b = lostR + outLoopFbF * r[1];
             outLoop[0].push(a);
             outLoop[1].push(b);
             oL += outLoopG * a;

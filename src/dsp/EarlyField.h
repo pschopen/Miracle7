@@ -83,6 +83,7 @@ private:
     std::vector<float> hist[2];      // input history (histLen samples) followed by the current block
     std::vector<float> pathBuf[4];
     int histLen = 0, blockMax = 512;
+    size_t histOff = 0;              // start of the current window (the buffer slides, compacted when full)
     std::array<Allpass, 2> fill[2];
     BiquadChain<2> cut[2];
     Biquad crossHp[2];

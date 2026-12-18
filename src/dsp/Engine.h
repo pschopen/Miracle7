@@ -46,7 +46,10 @@ struct Tuning
     double lateDb[2] = { -13, -13.5 }, earlyDb[2] = { 11.5, 10.5 };
     // late colour: two low pass stages at r*cut (q <= 0: first order, r <= 0: off), tilt (dB/oct) and a low shelf
     double cutR1[2] = { 0.53, 1.03 }, cutQ1[2] = { 0.75, 0.5 }, cutR2[2] = { 1.6, 0 }, cutQ2[2] = { 0.9, 0.5 };
-    double tiltDb[2] = { -0.5, 0.1 }, lowDb[2] = { -1, 0.5 }, airDb[2] = { -1, -1.5 }; // shelves at 100 Hz / 13 kHz
+    double tiltDb[2] = { -0.5, 0.1 }, lowDb[2] = { -0.5, 1 }, airDb[2] = { -1, -1.5 }; // shelves at 100 Hz / 13 kHz
+    // the late low shelf follows the decay: lowDb - lowPerDoubling * log2(decay / lowRefS), within +-lowMaxDb
+    // (the network's late bass builds up with every pass, so long decays would grow boomy and short ones thin)
+    double lowPerDoubling[2] = { 2, 0.5 }, lowRefS = 1.5, lowMaxDb = 6;
     double inBalDb[2] = { 2, 0 }, outBalDb[2] = { -1, -0.5 }; // late field: left/right skew of the cross feed
     double crossHpHz[2] = { 80, 80 };       // early field: the cross paths carry little bass
     // early colour
@@ -60,7 +63,7 @@ struct Tuning
     double lateFirstS = 0.1, lateLongS = 8.0, lateDampDb = 2.0, lateMakeup = 0.5;
     // Bass (the very low band): the bass bloom of the early field at bassDb0 + bassSlope * bassDb, a high pass on the
     // reflections themselves, and on the late field a low shelf of 10 log10(vlf0 + vlf1 10^(bassDb / 10)) dB
-    double bassDb0 = 16, bassSlope = 1.0, bassHz = 80, bassHpHz = 15, bassStartMs = 1, bassDecayS = 0.8, bassDecayMinS = 0.25, bassDecayPerS = 0.5, bassApG = 0.5, bassCrossDb = -11, bassModMs = 3.0;
+    double bassDb0 = 21, bassSlope = 1.3, bassHz = 70, bassHpHz = 15, bassStartMs = 1, bassDecayS = 0.8, bassDecayMinS = 0.25, bassDecayPerS = 0.5, bassApG = 0.5, bassCrossDb = -11, bassModMs = 3.0;
     double eBaseHpHz[2] = { 15, 15 };
     double vlfHz[2] = { 80, 80 }, vlf0[2] = { 1.3, 1.2 }, vlf1[2] = { 4.5, 5.5 };
     double rotateHz0 = 0.08, rotateHzMotion = 0.5, staticMs = 26, rotateBias = 0.6;
@@ -108,7 +111,9 @@ private:
     DelayLine echo[2];
     std::array<Allpass, 3> echoAp[2];   // the echo returns from a distant, scattering surface
     float echoGain = 0, echoPhase = 0;
-    float earlyGain = 1, lateGain = 1;
+    float earlyGain = 1, lateGain = 1;          // targets
+    float earlyGainNow = 1, lateGainNow = 1, gainCoef = 0.001f; // ramped per sample (10 ms)
+    bool running = false;                       // audio since prepare / reset (else gains jump to their targets)
     Biquad dcBlock[2], vlfShelf[2];
     std::vector<float> bufEL, bufER, bufLL, bufLR, bufIL, bufIR;
 };
