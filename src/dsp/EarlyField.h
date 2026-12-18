@@ -1,5 +1,5 @@
 // Miracle7 - algorithmic reverb
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Early field: sparse random pulses (velvet noise) shaped by a reflection pattern, true stereo, followed by
 // very short diffusers and the early cut; plus the "bass bloom": a small low frequency reverb of its own.
 #pragma once

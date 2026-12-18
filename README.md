@@ -6,7 +6,7 @@ Miracle7 is an attempt to develop a reverb algorithm that sounds similar to the 
 implementation written from scratch. It does not use convolution or sampled impulse responses. Everything you hear is computed live by the algorithm.
 
 ![Format](https://img.shields.io/badge/format-AU%20%7C%20VST3%20%7C%20Standalone-4fb0ff)
-![License](https://img.shields.io/badge/license-AGPL--3.0-4fb0ff)
+![License](https://img.shields.io/badge/license-GPL--3.0-4fb0ff)
 
 ![Miracle7 with the factory preset Large Hall](docs/large-hall.png)
 
@@ -79,8 +79,12 @@ aims for.
 
 ## License
 
-Miracle7 is free software under the [GNU Affero General Public License v3.0 or later](LICENSE), the same licence
-under which JUCE is used in this project (JUCE itself is available under the AGPLv3 or a commercial licence; see
-[libs/JUCE/LICENSE.md](libs/JUCE/LICENSE.md)).
+The Miracle7 source code (everything outside `libs/`) is free software under the
+[GNU General Public License v3.0 or later](LICENSE).
+
+The plugin is built with JUCE, which this project uses under the AGPLv3 (JUCE is available under the AGPLv3 or a
+commercial licence; see [libs/JUCE/LICENSE.md](libs/JUCE/LICENSE.md)). Section 13 of the GPLv3 permits combining
+GPLv3 code with AGPLv3 code. The JUCE parts stay under the AGPLv3, so the compiled plugin binaries (AU, VST3,
+Standalone) as a whole are also subject to the AGPLv3 terms.
 
 Copyright (C) 2026

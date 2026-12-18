@@ -1,5 +1,5 @@
 // Miracle7 - algorithmic reverb
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Factory presets (plain settings of the controls) and user presets (XML files).
 #pragma once
 

@@ -1,5 +1,5 @@
 // Miracle7 - algorithmic reverb
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // The complete reverb (wet signal only): early field, late field, echo feed, levels.
 #pragma once
 #include "EarlyField.h"

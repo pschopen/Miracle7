@@ -1,5 +1,5 @@
 // Miracle7 - algorithmic reverb
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Five band equaliser on the reverb signal: low shelf, three peaking bands, high shelf.
 // Settings glide (about 15 ms) and the coefficients follow every kStep samples, so moving a band does not click.
 #pragma once

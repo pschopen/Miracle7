@@ -1,5 +1,5 @@
 // Miracle7 - algorithmic reverb
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Global behaviour models of the two characters: how the controls shape reverb time over frequency, build up,
 // level and colour. One set of constants per character, used for every setting.
 #pragma once

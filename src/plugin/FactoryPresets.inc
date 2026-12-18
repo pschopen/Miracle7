@@ -1,5 +1,5 @@
 // Miracle7 - factory presets
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // bank, name, character, decay, lowMult, lowFreq, highMult, highFreq, size, diffusion, density, motion,
 // predelay, lateCut, earlyCut, earlyDb, lateDb, bassDb, echoDb, echoMs, echoMotion, earlyFocus, earlyLead, earlySpread
     { "AMBIENCE", "Large Ambience", 0, 0.8f, 0.9f, 800.0f, 0.85f, 3600.0f, 0.5f, 0.3f, 0.3f, 0.0f, 10.0f, 6000.0f, 10400.0f, 2.5f, -9.5f, -10.0f, -60.0f, 100.0f, 0.0f, 2.2f, 120.0f, 83.0f },

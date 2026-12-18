@@ -1,5 +1,5 @@
 // Miracle7 - algorithmic reverb
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Basic filters: biquad (TDF-II), one pole, designs, octave graphic equaliser for loop attenuation.
 #pragma once
 #include <array>

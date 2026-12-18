@@ -1,5 +1,5 @@
 // Miracle7 - algorithmic reverb
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Late field: 16 line feedback delay network.
 //  - input: pre-delay, all pass diffusion, then a tapped "bloom" injection that shapes the build up
 //  - loop: modulated delay (band limited read), all pass, octave graphic EQ as frequency dependent loss,
