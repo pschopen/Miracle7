@@ -1,0 +1,18 @@
+cmake_minimum_required(VERSION 3.22)
+set(CMAKE_OSX_DEPLOYMENT_TARGET 10.13 CACHE STRING "Minimum macOS version")
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+option(MIRACLE7_BUILD_PLUGIN "Build the plugin (needs JUCE in libs/JUCE)" OFF)
+project(MIRACLE7 VERSION 0.1.0 LANGUAGES C CXX)
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+file(GLOB MIRACLE7_DSP_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/dsp/*.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/src/dsp/*.h")
+add_library(miracle7_dsp STATIC ${MIRACLE7_DSP_SOURCES})
+target_include_directories(miracle7_dsp PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+if(NOT MSVC)
+    target_compile_options(miracle7_dsp PRIVATE -O3 -Wall -Wextra)
+endif()
+
+if(MIRACLE7_BUILD_PLUGIN)
+    add_subdirectory(src/plugin)
+endif()
